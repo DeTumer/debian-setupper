@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # debian-setupper: reproduce the debdev shell, terminal and tooling setup on Debian 13 (trixie).
 # Idempotent: safe to re-run. Skip any step with SKIP_<STEP>=1, e.g. SKIP_DOCKER=1 ./install.sh
+# Interactive bits (GitHub login, git identity) run first; Claude login is offered at the end.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -150,25 +151,48 @@ claude_code() {
   cp "$DOT/claude-settings.json" "$settings"   # plugin commands rewrite it; restore canonical copy
 }
 
-git_creds() {
-  skip GIT && return
-  if gh auth status >/dev/null 2>&1; then log "gh as git credential helper"; gh auth setup-git; fi
+github() { # SSH key, gh device-flow login, key upload, git identity (interactive, so it runs first)
+  skip GITHUB && return
+  log "GitHub: SSH key, gh login, git identity"
+  "$REPO_DIR/bootstrap.sh" --github-only
 }
 
-summary() {
-  cat <<EOF
+claude_logged_in() { local s; s="$("$HOME/.local/bin/claude" auth status 2>/dev/null || true)"; [[ "$s" == *'"loggedIn": true'* ]]; }
 
-Done. Next steps:
-  1. gh auth login            # then: gh auth setup-git
-  2. claude                   # log in to Claude Code
-  3. git config --global user.name/user.email
-  4. Log out and back in      # zsh default shell + docker group take effect
-  5. Use a Nerd Font (e.g. MesloLGS NF) in your terminal client for powerlevel10k glyphs
-$( [[ -d "$BACKUP_DIR" ]] && echo "Replaced files were backed up to $BACKUP_DIR" )
-EOF
+claude_login() {
+  skip CLAUDE || skip CLAUDE_LOGIN && return
+  [[ -x "$HOME/.local/bin/claude" ]] || return 0
+  claude_logged_in && return
+  { : </dev/tty; } 2>/dev/null || { warn "no terminal: run 'claude auth login' later"; return; }
+  local ans; read -rp "Log in to Claude Code now? [Y/n] " ans </dev/tty
+  [[ "${ans,,}" == n* ]] && return
+  "$HOME/.local/bin/claude" auth login </dev/tty || warn "Claude login failed; run 'claude auth login' later"
+}
+
+summary() { # final health check instead of a to-do list
+  local ok=0 todo=0 out
+  check() { if eval "$2" >/dev/null 2>&1; then printf '  \033[32m✓\033[0m %s\n' "$1"; ok=$((ok+1));
+            else printf '  \033[31m✗\033[0m %s  ->  %s\n' "$1" "$3"; todo=$((todo+1)); fi; }
+  log "status"
+  out="$(ssh -T -o BatchMode=yes git@github.com 2>&1 || true)"
+  check "GitHub SSH"          '[[ "$out" == *"successfully authenticated"* ]]' "./bootstrap.sh --github-only"
+  check "gh logged in"        'gh auth status -h github.com'                    "./bootstrap.sh --github-only"
+  check "git user.name/email" 'git config --global user.name && git config --global user.email' \
+                              "git config --global user.name/user.email"
+  check "Claude Code login"   'claude_logged_in'                                "claude auth login"
+  check "zsh default shell"   '[[ "$(getent passwd "$USER" | cut -d: -f7)" == */zsh ]]' "sudo chsh -s \"\$(command -v zsh)\" \"\$USER\""
+  if [[ "$(getent passwd "$USER" | cut -d: -f7)" == */zsh ]] && [[ "${SHELL:-}" != */zsh ]]; then
+    printf '  \033[33m!\033[0m zsh becomes active after you log out and back in\n'; fi
+  if [[ " $(getent group docker | cut -d: -f4 | tr , ' ') " == *" $USER "* ]]; then
+    check "docker group active" '[[ " $(id -nG) " == *" docker "* ]]'              "log out and back in"
+  fi
+  printf '  \033[33m!\033[0m powerlevel10k needs a Nerd Font (e.g. MesloLGS NF) in your terminal client; `p10k configure` re-runs the wizard\n'
+  [[ -d "$BACKUP_DIR" ]] && echo "  Replaced files were backed up to $BACKUP_DIR"
+  echo; ((todo == 0)) && echo "All set." || echo "$todo item(s) to finish (see ✗ above)."
 }
 
 preflight
+github
 apt_base
 docker_ce
 oh_my_zsh
@@ -177,5 +201,5 @@ default_shell
 node_nvm
 uv_tool
 claude_code
-git_creds
+claude_login
 summary
