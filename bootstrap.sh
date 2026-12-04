@@ -67,11 +67,16 @@ upload_key() {
 }
 
 git_identity() {
+  local field cur val
+  # Already set (e.g. a box that was connected before): keep it, no prompt. Change it with git config.
+  if git config --global user.name >/dev/null && git config --global user.email >/dev/null; then
+    echo "git identity: $(git config --global user.name) <$(git config --global user.email)>"; return
+  fi
   if ! { : </dev/tty; } 2>/dev/null; then warn "no terminal: skipping git identity prompt"; return; fi
   say "git identity (Enter keeps the value in brackets)"
-  local field cur val
   for field in name email; do
     cur="$(git config --global "user.$field" || true)"
+    [[ -n "$cur" ]] && continue
     read -rp "  user.$field [$cur]: " val </dev/tty
     val="${val:-$cur}"
     if [[ -n "$val" ]]; then git config --global "user.$field" "$val"; else warn "user.$field left empty"; fi
@@ -80,6 +85,12 @@ git_identity() {
 
 github_setup() {
   need_tools
+  # Box already connected (gh logged in, SSH works): nothing to set up but a missing git identity.
+  if gh auth status -h github.com >/dev/null 2>&1 && ssh_ok; then
+    say "GitHub already connected: $(gh api user --jq .login) via SSH"
+    git_identity
+    return
+  fi
   ssh_key
   gh_login
   known_hosts

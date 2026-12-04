@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# debian-setupper: reproduce the debdev shell, terminal and tooling setup on Debian 13 (trixie).
+# debian-setupper: reproduce the debdev shell, terminal and tooling setup.
+# Built for Debian 13 (trixie); adapts to other Debian/Ubuntu releases (repos, missing packages, leftovers).
 # Idempotent: safe to re-run. Skip any step with SKIP_<STEP>=1, e.g. SKIP_DOCKER=1 ./install.sh
 # Interactive bits (GitHub login, git identity) run first; Claude login is offered at the end.
 set -euo pipefail
@@ -14,7 +15,7 @@ APT_PACKAGES=(
   # shell / terminal
   zsh tmux git curl wget ca-certificates gnupg command-not-found bash-completion nano less lsof
   # system utils
-  unzip zip parted tcpdump net-tools python3-venv python3.13-venv openssh-server sudo
+  unzip zip parted tcpdump net-tools python3-venv openssh-server sudo
   # toolchains
   build-essential pkgconf tcc manpages-dev ruby-full rake gh
   # network / security tooling
@@ -37,15 +38,46 @@ install_file() { backup "$2" "$1"; mkdir -p "$(dirname "$2")"; cp "$1" "$2"; }
 preflight() {
   [[ $EUID -ne 0 ]] || { echo "Run as your normal user (sudo is used where needed)."; exit 1; }
   . /etc/os-release
-  [[ "${VERSION_CODENAME:-}" == trixie ]] || warn "Built for Debian 13 trixie; found ${PRETTY_NAME:-unknown}."
-  sudo -v
+  OS_ID="${ID:-}" OS_CODENAME="${VERSION_CODENAME:-}"
+  [[ "$OS_ID" == debian || "$OS_ID" == ubuntu ]] || { echo "Unsupported OS: ${PRETTY_NAME:-unknown} (needs Debian or Ubuntu)."; exit 1; }
+  [[ "${VERSION_CODENAME:-}" == trixie ]] || warn "Built for Debian 13 trixie; found ${PRETTY_NAME:-unknown}. Continuing with $OS_ID repos."
+  sudo -n true 2>/dev/null || sudo -v   # -v alone prompts even with NOPASSWD if another rule needs a password
   mkdir -p "$HOME/.local/bin"
+  heal_apt_sources
+}
+
+# Undo what an earlier run on the wrong distro left behind, so apt-get update works again.
+heal_apt_sources() {
+  local f=/etc/apt/sources.list.d/backports.sources
+  if [[ "$OS_ID" != debian && -f "$f" ]] && grep -qs 'deb.debian.org' "$f"; then
+    warn "removing Debian backports source left on $PRETTY_NAME by an earlier run ($f)"
+    sudo rm -f "$f"
+  fi
+  f=/etc/apt/sources.list.d/docker.sources
+  if [[ -f "$f" ]] && ! grep -qs "download.docker.com/linux/$OS_ID\$" "$f"; then
+    warn "removing Docker source for another distro ($f); it is re-added below"
+    sudo rm -f "$f"
+  fi
+}
+
+# Keep only packages this release offers, so one missing name doesn't abort the whole install.
+available() {
+  local p c
+  for p in "$@"; do
+    c="$(apt-cache policy "$p" 2>/dev/null | awk '/Candidate:/ {print $2}')"
+    if [[ -z "$c" || "$c" == "(none)" ]]; then
+      warn "package not available on $PRETTY_NAME, skipped: $p"
+    else
+      printf '%s\n' "$p"
+    fi
+  done
 }
 
 apt_base() {
   skip APT && return
-  log "apt: backports source + packages"
-  if ! grep -rqs 'trixie-backports' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+  log "apt: packages"
+  # trixie only: backports for a newer Go. Never add Debian repos to Ubuntu (unsigned there, breaks apt).
+  if [[ "$OS_CODENAME" == trixie ]] && ! grep -rqs 'trixie-backports' /etc/apt/sources.list /etc/apt/sources.list.d/; then
     sudo tee /etc/apt/sources.list.d/backports.sources >/dev/null <<'EOF'
 Types: deb
 URIs: http://deb.debian.org/debian
@@ -56,8 +88,10 @@ EOF
   fi
   echo 'wireshark-common wireshark-common/install-setuid boolean false' | sudo debconf-set-selections
   sudo apt-get update
-  sudo -E apt-get install -y "${APT_PACKAGES[@]}"
-  sudo -E apt-get install -y -t trixie-backports golang-go
+  local pkgs; mapfile -t pkgs < <(available "${APT_PACKAGES[@]}")
+  sudo -E apt-get install -y "${pkgs[@]}"
+  if [[ "$OS_CODENAME" == trixie ]]; then sudo -E apt-get install -y -t trixie-backports golang-go
+  else sudo -E apt-get install -y golang-go; fi
   # Don't leave an IDS running on a fresh box; start it explicitly when needed.
   sudo systemctl disable --now suricata >/dev/null 2>&1 || true
   sudo apt-get update >/dev/null 2>&1 || true   # refresh command-not-found index
@@ -66,14 +100,24 @@ EOF
 docker_ce() {
   skip DOCKER && return
   log "docker CE"
+  local codename="$OS_CODENAME"
+  # Brand-new releases can appear before Docker publishes packages for them: use the distro's docker.io then.
+  if ! curl -fsI "https://download.docker.com/linux/$OS_ID/dists/$codename/Release" >/dev/null 2>&1; then
+    warn "Docker CE has no packages for $OS_ID $codename yet: installing the distro's docker.io instead"
+    sudo rm -f /etc/apt/sources.list.d/docker.sources
+    local pkgs; mapfile -t pkgs < <(available docker.io docker-buildx docker-compose-v2)
+    sudo -E apt-get install -y "${pkgs[@]}"
+    sudo usermod -aG docker "$USER"
+    return
+  fi
   sudo install -m 0755 -d /etc/apt/keyrings
   [[ -f /etc/apt/keyrings/docker.asc ]] || \
-    sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+    sudo curl -fsSL https://download.docker.com/linux/$OS_ID/gpg -o /etc/apt/keyrings/docker.asc
   sudo chmod a+r /etc/apt/keyrings/docker.asc
   sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null <<EOF
 Types: deb
-URIs: https://download.docker.com/linux/debian
-Suites: $(. /etc/os-release && echo "$VERSION_CODENAME")
+URIs: https://download.docker.com/linux/$OS_ID
+Suites: $codename
 Components: stable
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
@@ -173,7 +217,7 @@ summary() { # final health check instead of a to-do list
   local ok=0 todo=0 out
   check() { if eval "$2" >/dev/null 2>&1; then printf '  \033[32m✓\033[0m %s\n' "$1"; ok=$((ok+1));
             else printf '  \033[31m✗\033[0m %s  ->  %s\n' "$1" "$3"; todo=$((todo+1)); fi; }
-  log "status"
+  log "status ($PRETTY_NAME)"
   out="$(ssh -T -o BatchMode=yes git@github.com 2>&1 || true)"
   check "GitHub SSH"          '[[ "$out" == *"successfully authenticated"* ]]' "./bootstrap.sh --github-only"
   check "gh logged in"        'gh auth status -h github.com'                    "./bootstrap.sh --github-only"
