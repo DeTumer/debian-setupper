@@ -2,6 +2,14 @@
 
 One script to reproduce my Debian 13 (trixie) dev box: shell, terminal, toolchains and CLIs.
 
+Also runs on other Debian and Ubuntu releases (tested on Ubuntu 26.04). It adapts instead of failing:
+
+- apt and Docker repos follow the distro: `trixie-backports` only on trixie, `download.docker.com/linux/<debian|ubuntu>`
+- packages a release doesn't offer (e.g. `python3.13-venv` on Ubuntu) are skipped with a warning
+- if Docker CE has no packages for a brand-new release yet, the distro's `docker.io` is installed instead
+- leftovers from an earlier run on the wrong distro (a Debian source on Ubuntu) are removed so `apt-get update` works again
+- a box already connected to GitHub (gh logged in, SSH working, git identity set) skips the GitHub prompts
+
 ## Fresh box: paste this
 
 Log in as your normal user (not root, with `sudo` rights) and paste the whole block below into the terminal.
@@ -15,6 +23,7 @@ It works over SSH, with no browser on the box:
 6. clones this repo to `~/projects/debian-setupper` (override with `DEST=...`) and runs `./install.sh`
 
 Re-pasting is safe: every step checks first and skips what is already done.
+Already connected to GitHub on this box? Then steps 2-5 are skipped and only the clone and install run.
 
 <!-- bootstrap:start -->
 ```bash
@@ -88,11 +97,16 @@ upload_key() {
 }
 
 git_identity() {
+  local field cur val
+  # Already set (e.g. a box that was connected before): keep it, no prompt. Change it with git config.
+  if git config --global user.name >/dev/null && git config --global user.email >/dev/null; then
+    echo "git identity: $(git config --global user.name) <$(git config --global user.email)>"; return
+  fi
   if ! { : </dev/tty; } 2>/dev/null; then warn "no terminal: skipping git identity prompt"; return; fi
   say "git identity (Enter keeps the value in brackets)"
-  local field cur val
   for field in name email; do
     cur="$(git config --global "user.$field" || true)"
+    [[ -n "$cur" ]] && continue
     read -rp "  user.$field [$cur]: " val </dev/tty
     val="${val:-$cur}"
     if [[ -n "$val" ]]; then git config --global "user.$field" "$val"; else warn "user.$field left empty"; fi
@@ -101,6 +115,12 @@ git_identity() {
 
 github_setup() {
   need_tools
+  # Box already connected (gh logged in, SSH works): nothing to set up but a missing git identity.
+  if gh auth status -h github.com >/dev/null 2>&1 && ssh_ok; then
+    say "GitHub already connected: $(gh api user --jq .login) via SSH"
+    git_identity
+    return
+  fi
   ssh_key
   gh_login
   known_hosts
@@ -152,9 +172,9 @@ Claude Code (`claude auth login`). It ends with a ✓/✗ status list, and each 
 | Shell | zsh as default shell, oh-my-zsh, powerlevel10k (classic / nerdfont-v3 / dark), plugins: `git zsh-autosuggestions zsh-syntax-highlighting command-not-found` |
 | Terminal | tmux, nano, less, bash-completion |
 | Apt tools | git curl wget unzip zip parted tcpdump net-tools lsof openssh-server python3-venv |
-| Toolchains | build-essential (gcc/g++ 14, make), pkgconf, tcc, Go 1.27 (trixie-backports), Ruby + rake, gh |
+| Toolchains | build-essential (gcc/g++, make), pkgconf, tcc, Go (trixie-backports on trixie, the distro's elsewhere), Ruby + rake, gh |
 | Network/security | tshark, suricata + suricata-update (service disabled by default), iodine, dns2tcp |
-| Containers | Docker CE + buildx + compose plugin, user added to `docker` group |
+| Containers | Docker CE + buildx + compose plugin (distro `docker.io` if Docker CE doesn't support the release yet), user added to `docker` group |
 | Node | nvm v0.40.3, Node LTS (default), latest npm, corepack shims (pnpm/yarn) in `~/.local/bin` |
 | Python | uv in `~/.local/bin` |
 | AI | Claude Code + `~/.claude/settings.json` + plugins (superpowers, caveman, frontend-design, context7, skill-creator, github, playwright, chrome-devtools-mcp) |
@@ -171,6 +191,11 @@ Two things remain manual:
 - Set a Nerd Font (e.g. MesloLGS NF) in your terminal client so the p10k prompt renders; `p10k configure` re-runs the wizard
 
 ## Troubleshooting
+
+- **`apt-get update`: "repository … trixie-backports … is not signed"** on Ubuntu: an older version of the script added a
+  Debian source. Re-run `./install.sh`; it removes `/etc/apt/sources.list.d/backports.sources` itself.
+- **`sudo: a password is required`** even though you have `NOPASSWD`: another sudoers rule for you needs a password.
+  Run the script from a terminal (it asks once), or remove the extra rule.
 
 - **`Permission denied (publickey)`**: ssh isn't offering the right key. Run `./bootstrap.sh --github-only`, or check `ssh -vT git@github.com`.
 - **gh tries to open a browser**: ignore it. Open https://github.com/login/device yourself and enter the code gh printed.
