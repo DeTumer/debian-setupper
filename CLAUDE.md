@@ -15,7 +15,7 @@ Personal dev-box setup: one idempotent installer for Debian 13 (trixie) that als
 - Adapt, don't fail: skip packages a release lacks (`available`), branch on `$OS_ID` / `$OS_CODENAME`, never add Debian repos on Ubuntu.
 - Run as the normal user; use `sudo` per command. Back up files before replacing them (`install_file`).
 - Never commit secrets: SSH keys, gh/Claude tokens, shell history.
-- Claude plugin list lives in `CLAUDE_PLUGINS` in `install.sh` and must match `dotfiles/claude-settings.json`.
+- The installer sets up Claude Code and its settings only: no plugins, skills, marketplaces or status line (those are managed per box).
 
 ## Verify
 - `bash -n install.sh bootstrap.sh` and `shellcheck` (if installed) on changed scripts.

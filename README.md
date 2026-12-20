@@ -177,7 +177,7 @@ Claude Code (`claude auth login`). It ends with a ✓/✗ status list, and each 
 | Containers | Docker CE + buildx + compose plugin (distro `docker.io` if Docker CE doesn't support the release yet), user added to `docker` group |
 | Node | nvm v0.40.3, Node LTS (default), latest npm, corepack shims (pnpm/yarn) in `~/.local/bin` |
 | Python | uv in `~/.local/bin` |
-| AI | Claude Code + `~/.claude/settings.json` + plugins (superpowers, caveman, frontend-design, context7, skill-creator, github, playwright, chrome-devtools-mcp) |
+| AI | Claude Code + `~/.claude/settings.json` (model, effort, UI). No plugins or skills: install those per box with `/plugin` |
 
 Dotfiles live in `dotfiles/`: `zshrc`, `p10k.zsh`, `gh-config.yml`, `claude-settings.json`.
 Any file it replaces is first copied to `~/.debian-setupper-backup-<timestamp>/`.
