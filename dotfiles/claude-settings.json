@@ -1,7 +1,6 @@
 {
   "model": "opus",
   "effortLevel": "high",
-  "tui": "fullscreen",
   "theme": "dark",
   "inputNeededNotifEnabled": true,
   "agentPushNotifEnabled": true
